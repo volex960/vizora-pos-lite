@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VIZORA POS - Live demo</title>
+<style>
+  :root{--ink:#0e1a1c;--accent:#0f766e;--line:#dde5e1;--sand:#f2f5f3}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--sand);color:var(--ink);font-family:"Segoe UI",Tahoma,system-ui,sans-serif;direction:ltr;text-align:left}
+  .bar{background:var(--ink);color:#eaf2f0;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:14px}
+  .bar b{font-size:15px}
+  .bar a{color:#ffd9a8}
+  .bar button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:7px 12px;font-family:inherit;font-size:14px;cursor:pointer}
+  .bar button.ghost{background:transparent;border:1px solid #3c5b57;color:#cfe3df}
+  .bar .sp{flex:1}
+  #stage{width:100%;height:calc(100vh - 96px);border:0;background:#fff;display:block}
+  #boot{padding:26px 18px;font-size:15px;color:#3f5754}
+  #boot .err{color:#b91c1c}
+  code{font-family:Consolas,monospace}
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>VIZORA POS - Live demo</b>
+  <span class="sp"></span>
+  <button data-r="pos">Register</button>
+  <button data-r="dashboard">Dashboard</button>
+  <button data-r="sales">Sales</button>
+  <button data-r="products">Products</button>
+  <button data-r="reports">Reports</button>
+  <button data-r="login" class="ghost">Login screen</button>
+  <button id="reload" class="ghost">Reset demo data</button>
+</div>
+<div id="boot">Starting PHP in your browser... (the first load can take up to 30 seconds)</div>
+<iframe id="stage" title="Demo" style="display:none"></iframe>
+<script type="module">
+const FILES = [
+  'index.php','config.php',
+  'app/helpers.php','app/db.php','app/auth.php','app/views.php',
+  'app/page-pos.php','app/page-receipt.php','app/page-sales.php','app/page-dashboard.php',
+  'app/page-products.php','app/page-product.php','app/page-movement.php','app/page-movements.php',
+  'app/page-reports.php','app/page-export.php',
+  'demo/entry.php'
+];
+const boot = document.getElementById('boot');
+const stage = document.getElementById('stage');
+let php = null, css = '';
+
+async function start() {
+  const { loadWebRuntime } = await import('https://cdn.jsdelivr.net/npm/@php-wasm/web@3.1.67/+esm');
+  const { PHP } = await import('https://cdn.jsdelivr.net/npm/@php-wasm/universal@3.1.67/+esm');
+  const runtime = await loadWebRuntime('8.2', { documentRoot: '/app' });
+  php = new PHP(runtime);
+  php.mkdir('/app');
+  php.mkdir('/app/app');
+  php.mkdir('/app/data');
+  php.mkdir('/app/demo');
+  for (const f of FILES) {
+    const res = await fetch('../' + f, { cache: 'no-cache' });
+    if (!res.ok) throw new Error('Could not load ' + f);
+    php.writeFile('/app/' + f, await res.text());
+  }
+  const cssRes = await fetch('../assets/style.css', { cache: 'no-cache' });
+  css = await cssRes.text();
+  boot.textContent = 'Starting the app...';
+  const params = new URLSearchParams(location.search);
+  if (params.get('bare') === '1') {
+    document.querySelector('.bar').style.display = 'none';
+    document.getElementById('stage').style.height = '100vh';
+  }
+  await run({ r: params.get('r') || 'pos' }, 'GET', {});
+}
+
+function html(inner) {
+  return inner.replace('<link rel="stylesheet" href="assets/style.css">', '<style>' + css + '</style>');
+}
+
+function headerOf(res, name) {
+  const h = res.headers || {};
+  const v = h[name] || h[name.toLowerCase()];
+  return Array.isArray(v) ? v[0] : v;
+}
+
+function parseHref(href) {
+  const q = href.split('?')[1] || '';
+  const get = {};
+  new URLSearchParams(q).forEach((v, k) => get[k] = v);
+  return get;
+}
+
+async function run(get, method, post, depth = 0) {
+  php.writeFile('/app/_req.json', JSON.stringify({ get, method, post }));
+  const res = await php.run({ scriptPath: '/app/demo/entry.php' });
+  const loc = headerOf(res, 'location');
+  if (loc && depth < 4) {
+    return run(parseHref(loc), 'GET', {}, depth + 1);
+  }
+  let out = res.text || '';
+  if (res.errors) out = '<pre style="padding:18px;color:#b91c1c">' + res.errors + '</pre>';
+  const ctype = headerOf(res, 'content-type') || '';
+  if (ctype.indexOf('text/csv') === 0) {
+    const url = URL.createObjectURL(new Blob([out], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'export.csv'; a.click();
+    return;
+  }
+  const doc = html(out) + `<script>
+    document.addEventListener('click', (ev) => {
+      const a = ev.target.closest('a');
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (href.indexOf('index.php') === 0) {
+        ev.preventDefault();
+        parent.postMessage({ vizora: 'nav', href }, '*');
+      }
+    }, true);
+    document.addEventListener('submit', (ev) => {
+      const f = ev.target;
+      ev.preventDefault();
+      const data = {};
+      new FormData(f).forEach((v, k) => data[k] = v);
+      parent.postMessage({ vizora: 'submit', href: f.getAttribute('action') || 'index.php', data }, '*');
+    }, true);
+    document.querySelectorAll('select[data-auto]').forEach((s) => s.addEventListener('change', () => s.form.requestSubmit()));
+  <\/script>`;
+  stage.srcdoc = doc;
+  stage.style.display = 'block';
+  boot.style.display = 'none';
+}
+
+window.addEventListener('message', async (ev) => {
+  const d = ev.data || {};
+  if (d.vizora === 'nav') {
+    await run(parseHref(d.href), 'GET', {});
+  } else if (d.vizora === 'submit') {
+    const href = d.href || 'index.php';
+    const isGetForm = !('csrf' in (d.data || {}));
+    const get = parseHref(href);
+    if (isGetForm) {
+      await run(Object.assign({}, get, d.data), 'GET', {});
+    } else {
+      await run(get, 'POST', d.data);
+    }
+  }
+});
+
+document.querySelectorAll('.bar button[data-r]').forEach((b) => {
+  b.addEventListener('click', () => run({ r: b.dataset.r }, 'GET', {}));
+});
+document.getElementById('reload').addEventListener('click', async () => {
+  php.writeFile('/app/data/pos.sqlite', '');
+  php.writeFile('/app/_session.json', '{}');
+  await run({ r: 'pos' }, 'GET', {});
+});
+
+start().catch((e) => {
+  boot.innerHTML = '<p class="err">Could not start the demo: ' + (e && e.message ? e.message : e) + '</p>';
+});
+</script>
+</body>
+</html>
